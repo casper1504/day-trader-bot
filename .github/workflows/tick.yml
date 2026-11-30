@@ -1,0 +1,64 @@
+name: paper session
+
+# Two blocks a day, each looping every 60s inside the job. GitHub can only delay
+# the *start* of a job; the ticks after that are punctual. The second cron fires
+# while the first block is still running, so the concurrency queue hands over
+# with no gap.
+#
+# Cron is UTC and cannot see daylight saving, so the pair is chosen to cover
+# 09:30-16:00 ET in both summer and winter:
+#
+#   block 1  13:20 UTC -> 09:20 ET (summer) / 08:20 ET (winter), runs 5h
+#   block 2  18:25 UTC -> 14:25 ET (summer) / 13:25 ET (winter), until 16:05 ET
+#
+# Block 1 idles harmlessly before the open in winter.
+
+on:
+  schedule:
+    - cron: "20 13 * * 1-5"
+    - cron: "25 18 * * 1-5"
+  workflow_dispatch:
+
+concurrency:
+  group: tick
+  cancel-in-progress: false
+
+env:
+  PACK: https://github.com/Jakeschincariol/day-trader-skill.git
+  PACK_SHA: 3d0f4ef6986f4984b7c6bd46f7ff4f87744c3abd
+
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: fetch the skill pack (pinned)
+        run: |
+          git init -q "$RUNNER_TEMP/pack"
+          git -C "$RUNNER_TEMP/pack" remote add origin "$PACK"
+          git -C "$RUNNER_TEMP/pack" fetch -q --depth 1 origin "$PACK_SHA"
+          git -C "$RUNNER_TEMP/pack" checkout -q FETCH_HEAD
+
+      - name: seed state from the repo
+        run: |
+          mkdir -p trader/state
+          cp cloud/config.json trader/config.json
+          if [ ! -f cloud/watchlist.json ]; then
+            echo "::error::cloud/watchlist.json is missing; run the pre-market scan workflow first"
+            exit 1
+          fi
+          cp cloud/watchlist.json trader/watchlist.json
+
+      - name: run the session
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        run: |
+          python trader_bot.py --skills-dir "$RUNNER_TEMP/pack" --workdir . \
+            session --engine alpaca --interval 60 --until 16:05 --max-hours 5

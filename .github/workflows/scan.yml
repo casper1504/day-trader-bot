@@ -1,0 +1,59 @@
+name: pre-market scan
+
+# Rebuilds the watchlist once a day and commits it, so the session jobs have a
+# fresh list without keeping any state of their own. This is the slow, tolerant
+# job: 10-15 minutes, and nobody cares if it starts a few minutes late.
+
+on:
+  schedule:
+    - cron: "37 11 * * 1-5"   # 07:37 ET in summer, 06:37 in winter; well before the open
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: scan
+  cancel-in-progress: false
+
+env:
+  PACK: https://github.com/Jakeschincariol/day-trader-skill.git
+  PACK_SHA: 3d0f4ef6986f4984b7c6bd46f7ff4f87744c3abd
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: fetch the skill pack (pinned)
+        run: |
+          git init -q "$RUNNER_TEMP/pack"
+          git -C "$RUNNER_TEMP/pack" remote add origin "$PACK"
+          git -C "$RUNNER_TEMP/pack" fetch -q --depth 1 origin "$PACK_SHA"
+          git -C "$RUNNER_TEMP/pack" checkout -q FETCH_HEAD
+          ls "$RUNNER_TEMP/pack"
+
+      - name: scan the market
+        run: |
+          python trader_bot.py --skills-dir "$RUNNER_TEMP/pack" --workdir . scan --mode daily
+
+      - name: publish the watchlist
+        run: |
+          mkdir -p cloud
+          cp trader/watchlist.json cloud/watchlist.json
+          python -c "import json; d=json.load(open('cloud/watchlist.json')); print(len(d.get('hits') or []), 'hits')"
+          git config user.name "trader-bot"
+          git config user.email "trader-bot@users.noreply.github.com"
+          git add cloud/watchlist.json
+          if git diff --cached --quiet; then
+            echo "watchlist unchanged"
+          else
+            git commit -m "watchlist $(date -u +%Y-%m-%d)"
+            git push
+          fi
