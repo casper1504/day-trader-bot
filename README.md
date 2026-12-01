@@ -150,6 +150,11 @@ one open position at a time.
 
 ### On this machine (needs it to stay awake)
 
+These are the **fallback**: if GitHub's scheduler is late or disabled, the
+laptop does the same job against the same Alpaca account. Running both at once
+is safe — each entry carries `client_order_id` = `tb-YYYYMMDD-SYMBOL`, and
+Alpaca rejects a duplicate, so only one position is ever opened per signal.
+
 Two automations are installed (New York time, weekdays):
 
 | When | Automation | Command |

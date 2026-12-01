@@ -17,7 +17,8 @@ fixed and unavoidable:
 
 2. **Make the repo public.** Public repos get unlimited Actions minutes. A
    private repo gives 2,000/month, and two 5-hour blocks a day need roughly
-   10,000. The code is not secret; the keys live in repo secrets.
+   10,000. The code is not secret; the keys live in repo secrets — make sure
+   nothing private (paths, account details, key material) is committed.
 
 3. **Add the paper keys as secrets.** Repo → *Settings → Secrets and variables →
    Actions → New repository secret*:
@@ -28,6 +29,11 @@ fixed and unavoidable:
    | `ALPACA_SECRET_KEY` | its secret |
 
    Never commit them. `.env` is gitignored.
+
+   **Rotate them if they were ever pasted anywhere** (chat, log, screenshot):
+   Alpaca → *Account → API Keys → Regenerate*. Then update both the repo
+   secrets and the local `.env` — a rotated key makes the old one stop working
+   immediately.
 
 4. **Run the pre-market scan once by hand** so the first watchlist exists:
    *Actions → pre-market scan → Run workflow*. It takes 10–15 minutes and
@@ -52,6 +58,17 @@ Only `cloud/watchlist.json`, committed by the scan. Everything else is rebuilt
 from Alpaca on every tick by `alpaca_rebuild_state()`: open positions, today's
 fills, the day-trade count and the risk already used. That is what keeps the
 $5,000 sleeve and the 3-trade cap honest on a machine that starts empty.
+
+## Running the laptop alongside the cloud (safe fallback)
+
+Both can be on at once. Every entry submits `client_order_id` =
+`tb-YYYYMMDD-SYMBOL`, and Alpaca rejects a duplicate — so whichever runner
+submits first wins and the other becomes a no-op instead of a second position
+on the same signal. Reconcile still runs on both sides from Alpaca's own state,
+so the caps stay honest no matter who placed the order.
+
+Keep the local automations installed (see the main README) as the fallback for
+the day GitHub's scheduler is late or disabled.
 
 ## Two things that will bite you
 
