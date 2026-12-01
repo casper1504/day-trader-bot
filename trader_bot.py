@@ -93,6 +93,18 @@ class BotError(Exception):
     pass
 
 
+class DuplicateOrder(BotError):
+    """Alpaca refused a client_order_id it has already seen.
+
+    This is the guard that lets the laptop and the GitHub runner both be
+    active: whichever submits first wins, the other is a no-op.
+    """
+
+    def __init__(self, client_order_id):
+        super().__init__("duplicate client_order_id %s (already submitted today)" % client_order_id)
+        self.client_order_id = client_order_id
+
+
 # --------------------------------------------------------------------------- time (New York)
 
 def _nth_sunday(year, month, n):
@@ -632,8 +644,13 @@ def alpaca_sync_portfolio(cfg):
     return acct, positions
 
 
-def alpaca_submit_bracket(order, cfg):
-    """Send the pack's bracket as a real Alpaca bracket order."""
+def alpaca_submit_bracket(order, cfg, client_order_id=None):
+    """Send the pack's bracket as a real Alpaca bracket order.
+
+    client_order_id makes the submission idempotent: Alpaca rejects a second
+    order with the same id, so the laptop and the GitHub runner cannot both
+    enter the same trade on the same day.
+    """
     qty = int(float(order["qty"]))
     if qty <= 0:
         raise BotError("qty is zero; nothing to send")
@@ -647,10 +664,15 @@ def alpaca_submit_bracket(order, cfg):
         "take_profit": {"limit_price": "%.2f" % float(order["take_profit_limit_price"])},
         "stop_loss": {"stop_price": "%.2f" % float(order["stop_loss_stop_price"])},
     }
+    if client_order_id:
+        body["client_order_id"] = client_order_id
     try:
         return alpaca("POST", "/v2/orders", body, cfg=cfg)
     except BotError as e:
-        if "time_in_force" in str(e).lower() or "bracket" in str(e).lower():
+        low = str(e).lower()
+        if "client_order_id" in low or "already exists" in low or "duplicate" in low:
+            raise DuplicateOrder(client_order_id or "?") from None
+        if "time_in_force" in low or "bracket" in low:
             body["time_in_force"] = "day"
             return alpaca("POST", "/v2/orders", body, cfg=cfg)
         raise
@@ -840,7 +862,12 @@ def alpaca_open_one(symbol, cfg, now_et, dry_run=False, with_news=False):
                  cfg.get("bracket_tif", "gtc")))
         return order, "dry run"
 
-    sent = alpaca_submit_bracket(order, cfg)
+    cid = "tb-%s-%s" % (now_et.date().strftime("%Y%m%d"), symbol.upper())
+    try:
+        sent = alpaca_submit_bracket(order, cfg, client_order_id=cid)
+    except DuplicateOrder:
+        print("  %s: already submitted today by the other runner; skipping." % symbol)
+        return None, "duplicate: already placed today"
     filled = alpaca_wait(sent["id"], cfg)
     if filled.get("status") != "filled":
         try:
