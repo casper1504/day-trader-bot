@@ -1169,12 +1169,26 @@ def cmd_scan(a):
     if a.symbols:
         run_skill("scanner", ["daily", "--symbols", a.symbols])
     else:
+        # A fresh machine (or a GitHub runner) has no symbol list yet, and the
+        # daily scan refuses to guess one.
+        if not path("trader/universe.txt").exists():
+            print("No symbol universe yet; building it from Nasdaq Trader first.")
+            ucode, _o, uerr = run_skill("scanner", ["universe"], quiet=True, allow_fail=True)
+            if ucode != 0 or not path("trader/universe.txt").exists():
+                raise BotError("could not build trader/universe.txt (exit %d)%s"
+                               % (ucode, ": " + uerr.strip() if uerr.strip() else ""))
         args = [a.mode]
         if a.limit:
             args += ["--limit", a.limit]
         if a.mode == "orb":
             args += ["--watchlist", "trader/watchlist.json"]
-        run_skill("scanner", args)
+        # The scanner exits 1 on "no setups", which is a quiet day rather than a
+        # fault. Only a watchlist it never wrote counts as a real failure.
+        out = path("trader/watchlist.json")
+        start = time.time()
+        code, _o, _e = run_skill("scanner", args, allow_fail=True)
+        if code != 0 and not (out.exists() and out.stat().st_mtime >= start):
+            raise BotError("scanner failed (exit %d)" % code)
     return 0
 
 
