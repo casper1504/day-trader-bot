@@ -533,6 +533,22 @@ def alpaca_rebuild_state(cfg, now_et, positions=None):
                "at": _parse_utc(o.get("filled_at") or o.get("submitted_at")),
                "stop": stop, "target": target}
         (buys if side == "buy" else sells).append(row)
+        # nested=true hides bracket children under the parent, so a stop or
+        # take-profit fill only exists inside legs. Without this the ledger
+        # never sees those exits and reports every stopped trade as pnl 0.
+        for leg in o.get("legs") or []:
+            if str(leg.get("side") or "").lower() != "sell":
+                continue
+            if str(leg.get("status") or "") != "filled":
+                continue
+            lqty = float(leg.get("filled_qty") or qty)
+            lpx = float(leg.get("filled_avg_price") or 0)
+            if lqty <= 0 or lpx <= 0:
+                continue
+            sells.append({"symbol": str(leg.get("symbol") or o.get("symbol") or "").upper(),
+                          "qty": lqty, "px": lpx,
+                          "at": _parse_utc(leg.get("filled_at") or leg.get("submitted_at")),
+                          "stop": None, "target": None})
 
     floor = datetime.datetime.min
     buys.sort(key=lambda r: r["at"] or floor)
@@ -567,13 +583,15 @@ def alpaca_rebuild_state(cfg, now_et, positions=None):
         else:
             out = exit_row["px"] if exit_row else b["px"]
             reason = "broker"
-            if stop and out <= stop + 0.02:
-                reason = "stop-loss"
-            elif target and out >= target - 0.02:
-                reason = "take-profit"
-            elif exit_row and exit_row["at"]:
+            # Flat-by first: our 15:55 market sell can land below the stop
+            # (MU on Dec 2) and the price heuristic would mislabel it.
+            if exit_row and exit_row["at"]:
                 if to_eastern(exit_row["at"]).time() >= parse_hhmm(flat_by):
                     reason = "flat-by"
+            if reason == "broker" and stop and out <= stop + 0.02:
+                reason = "stop-loss"
+            elif reason == "broker" and target and out >= target - 0.02:
+                reason = "take-profit"
             row.update({"exit": round(out, 2), "exit_reason": reason,
                         "pnl": round((out - b["px"]) * b["qty"], 2),
                         "closed_at": stamp(exit_row["at"]) if exit_row else ""})
