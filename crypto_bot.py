@@ -32,11 +32,13 @@ CRYPTO_DATA_URL = "https://data.alpaca.markets/v1beta3/crypto/us/bars"
 
 
 def fetch_crypto_bars(symbol: str, limit: int = 200) -> list[dict[str, Any]]:
-    params = urllib.parse.urlencode({"symbols": symbol, "timeframe": "5Min", "limit": limit})
+    params = urllib.parse.urlencode({"symbols": symbol, "timeframe": "5Min", "limit": limit, "sort": "desc"})
     req = urllib.request.Request(f"{CRYPTO_DATA_URL}?{params}", headers=alpaca_paper._headers())
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-    return list((data.get("bars") or {}).get(symbol, []))
+    bars = list((data.get("bars") or {}).get(symbol, []))
+    bars.reverse()
+    return bars
 
 
 def submit_crypto_order(symbol: str, side: str, qty: float, workdir: Path) -> dict[str, Any]:
