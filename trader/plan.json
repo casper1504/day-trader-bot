@@ -1,0 +1,28 @@
+{
+  "created_by": "trader-exit",
+  "symbol": "MSFT",
+  "side": "buy",
+  "date": "2026-12-04",
+  "setup": "orb",
+  "entry": 459.21,
+  "entry_time": null,
+  "entry_bar": null,
+  "interval": "5m",
+  "opening_range": {
+    "high": 459.16,
+    "low": 453.2,
+    "minutes": 15
+  },
+  "stop": 456.18,
+  "stop_rule": "or_mid",
+  "stop_label": "opening-range midpoint",
+  "target": 465.27,
+  "target_r": 2.0,
+  "target_label": "2R (two times the risk)",
+  "risk_per_share": 3.03,
+  "reward_risk": 2.0,
+  "flat_by": "15:55",
+  "stop_detail": "($459.16 + $453.20) / 2 = $456.18",
+  "created_at": "2026-12-04T22:42:37Z",
+  "note": "A stop is a plan, not a guarantee: a gap or a fast market can fill past it."
+}

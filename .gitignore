@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+trader/*.log
+trader/universe.txt
+trader/watchlist.json
+trader/prices.json
+trader/bot_report.json
+trader/crypto_report.json
+trader/daily_summary.json

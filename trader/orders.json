@@ -1,0 +1,31 @@
+{
+  "created_by": "trader-budget",
+  "created_at": "2026-12-04T22:42:38Z",
+  "status": "proposed",
+  "paper": true,
+  "note": "Proposals only. Nothing is placed until trader-risk passes each order and you say yes to it in the chat.",
+  "source": "trader/plan.json (MSFT orb 2026-12-04)",
+  "orders": [
+    {
+      "symbol": "MSFT",
+      "side": "buy",
+      "qty": "8",
+      "type": "market",
+      "time_in_force": "day",
+      "order_class": "bracket",
+      "take_profit_limit_price": "465.27",
+      "stop_loss_stop_price": "456.18",
+      "why": "opening-range breakout on MSFT: 8 shares, bound by your position cap (8 x 3.03 = $24.24 at the stop)",
+      "plan": {
+        "entry": 459.21,
+        "stop": 456.18,
+        "target": 465.27,
+        "risk_per_share": 3.03,
+        "max_loss": 24.24,
+        "setup": "orb",
+        "entry_time": null,
+        "flat_by": "15:55"
+      }
+    }
+  ]
+}

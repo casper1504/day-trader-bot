@@ -1,0 +1,56 @@
+name: Day Trader Bot (24/7 Crypto + Market-Hours Stocks + EOD Summary)
+
+on:
+  schedule:
+    # Every 15 minutes (polite for GitHub Actions free tier; adjust to */5 if desired)
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  trade:
+    runs-on: ubuntu-latest
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      ALPACA_PAPER_API_KEY: ${{ secrets.ALPACA_PAPER_API_KEY }}
+      ALPACA_PAPER_SECRET_KEY: ${{ secrets.ALPACA_PAPER_SECRET_KEY }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run 24/7 Crypto Paper Bot
+        run: python3 crypto_bot.py --auto-paper --telegram
+
+      - name: Run US Stock Paper Bot (Mon-Fri 13:00-20:59 UTC)
+        run: |
+          DOW=$(date -u +%u)
+          HOUR=$(date -u +%H)
+          if [ "$DOW" -le 5 ] && [ "$HOUR" -ge 13 ] && [ "$HOUR" -le 20 ]; then
+            python3 bot.py --auto-paper --telegram --set-alerts || true
+          else
+            echo "Outside US market hours (DOW=$DOW HOUR=$HOUR UTC); skipping stock scan."
+          fi
+
+      - name: Run End-of-Day Summary (21:00-21:14 UTC)
+        run: |
+          HOUR=$(date -u +%H)
+          MIN=$(date -u +%M)
+          if [ "$HOUR" -eq 21 ] && [ "$MIN" -lt 15 ]; then
+            python3 daily_summary.py --telegram
+          fi
+
+      - name: Persist open crypto positions & dedup state
+        run: |
+          git config user.name "day-trader-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add trader/crypto_positions.json trader/telegram_sent.json 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "chore: update bot state" && git push || true

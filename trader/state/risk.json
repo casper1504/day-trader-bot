@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-04",
+  "now_new_york": "2026-12-04 17:42",
+  "paper": true,
+  "results": [
+    {
+      "index": 1,
+      "symbol": "MSFT",
+      "side": "buy",
+      "kind": "entry",
+      "amount": "8 shares",
+      "value_usd": 3673.68,
+      "entry_ref": 459.21,
+      "entry_ref_from": "plan",
+      "stop": 456.18,
+      "target": 465.27,
+      "risk_per_share": 3.03,
+      "max_loss": 24.24,
+      "reward_risk": 2.0,
+      "fingerprint": "16eb16fb9d5fb836",
+      "verdict": "BLOCK",
+      "reasons": [
+        "window: the market is closed (Fri 2026-12-04 17:42 New York; the session is 09:30 to 16:00)"
+      ],
+      "warnings": [
+        "the MSFT price in trader/prices.json is older than 15 minutes: not used"
+      ],
+      "info": [
+        "entry 459.21 (the plan's entry), stop 456.18, target 465.27: risk 3.03 a share",
+        "max loss $24.24 (limit $50), reward:risk 2.00 (min 1)",
+        "today before this: 0 of 3 trades, $0 of $150 daily loss"
+      ]
+    }
+  ],
+  "pass": 0,
+  "block": 1,
+  "warnings": [],
+  "cash_after": 5000.0,
+  "today": {
+    "orders_placed": 0,
+    "entries_placed": 0,
+    "loss_at_risk": 0.0,
+    "day_trades_5d": null
+  },
+  "prices_as_of": "2026-12-04T22:42:38Z",
+  "checked_at": "2026-12-04T22:42:38Z",
+  "orders_file": "trader/orders.json"
+}
