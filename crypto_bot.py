@@ -236,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
             elif latest_price >= float(pos["target"]):
                 hit_reason = "TAKE-PROFIT"
             if hit_reason:
-                order = submit_crypto_order(sym, "sell", float(pos["qty"]), workdir)
+                order = close_crypto_position(sym, workdir)
                 del positions[sym]
                 pos_path.write_text(json.dumps(positions, indent=2))
                 msg = (
