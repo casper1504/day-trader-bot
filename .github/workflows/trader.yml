@@ -40,6 +40,15 @@ jobs:
             echo "Outside US market hours (DOW=$DOW HOUR=$HOUR UTC); skipping stock scan."
           fi
 
+      - name: Flatten open US stock positions before close (Mon-Fri 20:45-20:59 UTC)
+        run: |
+          DOW=$(date -u +%u)
+          HOUR=$(date -u +%H)
+          MIN=$(date -u +%M)
+          if [ "$DOW" -le 5 ] && [ "$HOUR" -eq 20 ] && [ "$MIN" -ge 45 ]; then
+            python3 flatten_stocks.py || true
+          fi
+
       - name: Run End-of-Day Summary (21:00-21:14 UTC)
         run: |
           HOUR=$(date -u +%H)

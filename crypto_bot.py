@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-24/7 Crypto Paper Trading Bot (standard library only).
+24/7 Crypto Paper Trading Bot v2 (standard library only).
 
-Runs alongside bot.py (US stocks):
-  - Fetches live 5-minute crypto bars from Alpaca Crypto Data API
-  - Checks open paper crypto positions for stop-loss / take-profit exits
-  - Scans configured pairs (default: BTC/USD, ETH/USD, SOL/USD) for 1-hour range breakouts
-  - Runs a 10,000-replay Monte Carlo simulation on recent 5-minute bars (seed 19)
-  - Sizes fractional crypto qty to trader/config.json max_loss_per_trade_usd
-  - Submits paper orders to paper-api.alpaca.markets and alerts via Telegram
+Upgrades over v1:
+  1. Positive-edge gate: requires Monte Carlo avg_R >= --min-avg-r (default 0.05)
+  2. Trend & volume filter: requires close > 20-EMA and breakout volume >= 1.2x 1h avg
+  3. Daily loss circuit breaker & max open positions from trader/config.json
+  4. Trailing stop to breakeven once position reaches +1R
+  5. Reconciles trader/crypto_positions.json against live Alpaca /v2/positions on every run
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import argparse
 import json
 import os
 import random
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,6 +27,15 @@ import alpaca_paper
 import bot
 
 CRYPTO_DATA_URL = "https://data.alpaca.markets/v1beta3/crypto/us/bars"
+
+
+def alpaca_get(path: str) -> Any:
+    req = urllib.request.Request(
+        f"{alpaca_paper.PAPER_BASE_URL}{path}",
+        headers=alpaca_paper._headers(),
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 def fetch_crypto_bars(symbol: str, limit: int = 200) -> list[dict[str, Any]]:
@@ -102,6 +109,16 @@ def send_telegram_text(text: str, workdir: Path) -> dict[str, Any]:
         return {"sent": False, "reason": str(exc)}
 
 
+def compute_ema(values: list[float], period: int = 20) -> float:
+    if not values:
+        return 0.0
+    k = 2.0 / (period + 1)
+    ema = values[0]
+    for v in values[1:]:
+        ema = v * k + ema * (1.0 - k)
+    return ema
+
+
 def monte_carlo_crypto(
     bars: list[dict[str, Any]],
     entry: float,
@@ -164,8 +181,48 @@ def monte_carlo_crypto(
     }
 
 
-def evaluate_pair(symbol: str, bars: list[dict[str, Any]], replays: int, seed: int) -> dict[str, Any]:
-    if len(bars) < 20:
+def reconcile_positions(positions: dict[str, dict[str, Any]], symbols: list[str]) -> dict[str, dict[str, Any]]:
+    """Sync local crypto_positions.json with live Alpaca /v2/positions."""
+    try:
+        live = alpaca_get("/v2/positions")
+    except Exception:
+        return positions
+
+    live_map = {str(p.get("symbol", "")).upper(): p for p in live}
+    synced: dict[str, dict[str, Any]] = {}
+    for sym in symbols:
+        alpaca_sym = sym.replace("/", "")
+        if alpaca_sym in live_map:
+            lp = live_map[alpaca_sym]
+            if sym in positions:
+                pos = dict(positions[sym])
+                pos["qty"] = float(lp.get("qty", pos["qty"]))
+                synced[sym] = pos
+            else:
+                entry = float(lp.get("avg_entry_price", 0))
+                stop = round(entry * 0.99, 4)
+                target = round(entry * 1.02, 4)
+                synced[sym] = {
+                    "qty": float(lp.get("qty", 0)),
+                    "entry": entry,
+                    "stop": stop,
+                    "target": target,
+                    "risk": round(entry - stop, 4),
+                    "breakeven_set": False,
+                    "order_id": "synced_from_alpaca",
+                    "opened_at": datetime.now(timezone.utc).isoformat(),
+                }
+    return synced
+
+
+def evaluate_pair(
+    symbol: str,
+    bars: list[dict[str, Any]],
+    replays: int,
+    seed: int,
+    min_avg_r: float,
+) -> dict[str, Any]:
+    if len(bars) < 25:
         return {"symbol": symbol, "status": "no_data"}
 
     latest = bars[-1]
@@ -173,9 +230,19 @@ def evaluate_pair(symbol: str, bars: list[dict[str, Any]], replays: int, seed: i
     r_high = max(float(b["h"]) for b in range_bars)
     r_low = min(float(b["l"]) for b in range_bars)
     close = float(latest["c"])
-    triggered = close > r_high
 
-    entry = close if triggered else round(r_high * 1.0005, 4)
+    # Trend filter: 20-EMA of 5-minute closes
+    closes = [float(b["c"]) for b in bars[-40:]]
+    ema20 = compute_ema(closes, period=20)
+    above_ema = close > ema20
+
+    # Volume filter: breakout bar volume >= 1.2x average of 1h range bars (if volume reported)
+    avg_vol = sum(float(b.get("v", 0)) for b in range_bars) / len(range_bars)
+    bar_vol = float(latest.get("v", 0))
+    vol_ok = True if avg_vol <= 0 else (bar_vol >= 1.2 * avg_vol)
+
+    raw_breakout = close > r_high
+    entry = close if raw_breakout else round(r_high * 1.0005, 4)
     stop = round((r_high + r_low) / 2.0, 4)
     if (entry - stop) / entry < 0.002:
         stop = round(entry * 0.995, 4)
@@ -183,11 +250,24 @@ def evaluate_pair(symbol: str, bars: list[dict[str, Any]], replays: int, seed: i
     target = round(entry + 2.0 * risk, 4)
 
     mc = monte_carlo_crypto(bars[:-1], entry, stop, target, replays=replays, seed=seed)
+    edge_ok = mc["avg_R"] >= min_avg_r
+
+    filter_reasons: list[str] = []
+    if not above_ema:
+        filter_reasons.append(f"below_ema20({ema20:.2f})")
+    if not vol_ok:
+        filter_reasons.append("low_volume")
+    if not edge_ok:
+        filter_reasons.append(f"avg_R({mc['avg_R']:+.3f})<{min_avg_r:+.2f}")
+
+    triggered = raw_breakout and not filter_reasons
     score = (25.0 if triggered else 0.0) + mc["avg_R"] * 100.0
     return {
         "symbol": symbol,
-        "status": "triggered" if triggered else "waiting",
+        "status": "triggered" if triggered else ("filtered" if raw_breakout else "waiting"),
+        "filter_reasons": filter_reasons,
         "price": close,
+        "ema20": round(ema20, 4),
         "range_high": r_high,
         "range_low": r_low,
         "entry": entry,
@@ -202,12 +282,13 @@ def evaluate_pair(symbol: str, bars: list[dict[str, Any]], replays: int, seed: i
 
 def main(argv: list[str] | None = None) -> int:
     default_root = Path(__file__).resolve().parent
-    p = argparse.ArgumentParser(description="24/7 Crypto Paper Trading Bot")
+    p = argparse.ArgumentParser(description="24/7 Crypto Paper Trading Bot v2")
     p.add_argument("--symbols", default="BTC/USD,ETH/USD,SOL/USD", help="Comma-separated crypto pairs")
     p.add_argument("--replays", type=int, default=10000)
     p.add_argument("--seed", type=int, default=19)
+    p.add_argument("--min-avg-r", type=float, default=0.05, help="Minimum Monte Carlo avg_R to enter (default 0.05)")
     p.add_argument("--auto-paper", action="store_true", help="Auto-execute paper entries and stop/target exits")
-    p.add_argument("--telegram", action="store_true", help="Send Telegram alerts on entry/exit")
+    p.add_argument("--telegram", action="store_true", help="Send Telegram alerts on entry/exit/breakeven")
     p.add_argument("--telegram-always", action="store_true", help="Send Telegram summary on every run")
     p.add_argument("--workdir", default=str(default_root))
     args = p.parse_args(argv)
@@ -219,6 +300,20 @@ def main(argv: list[str] | None = None) -> int:
     positions: dict[str, dict[str, Any]] = json.loads(pos_path.read_text()) if pos_path.exists() else {}
 
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    positions = reconcile_positions(positions, symbols)
+    pos_path.write_text(json.dumps(positions, indent=2))
+
+    # Daily loss circuit breaker
+    daily_loss_blocked = False
+    max_daily_loss = float(cfg.get("max_daily_loss_usd", 150.0))
+    try:
+        acct = alpaca_get("/v2/account")
+        day_pnl = float(acct.get("equity", 0)) - float(acct.get("last_equity", 0))
+        if day_pnl <= -max_daily_loss:
+            daily_loss_blocked = True
+    except Exception:
+        day_pnl = 0.0
+
     results: list[dict[str, Any]] = []
 
     for sym in symbols:
@@ -227,39 +322,63 @@ def main(argv: list[str] | None = None) -> int:
             continue
         latest_price = float(bars[-1]["c"])
 
-        # 1. Manage existing open paper position (stop-loss / take-profit)
+        # 1. Manage existing open paper position (trailing breakeven + stop/target)
         if sym in positions and args.auto_paper:
             pos = positions[sym]
+            entry = float(pos["entry"])
+            stop = float(pos["stop"])
+            target = float(pos["target"])
+            risk = float(pos.get("risk") or (entry - stop))
+
+            # Move stop to breakeven once price reaches +1R
+            if not pos.get("breakeven_set") and risk > 0 and latest_price >= entry + risk:
+                pos["stop"] = entry
+                pos["breakeven_set"] = True
+                positions[sym] = pos
+                pos_path.write_text(json.dumps(positions, indent=2))
+                be_msg = (
+                    f"CRYPTO TRAILING STOP (+1R): {sym} reached ${latest_price:.2f}. "
+                    f"Stop-loss moved to breakeven (${entry:.2f})."
+                )
+                print(be_msg)
+                if args.telegram or args.telegram_always:
+                    send_telegram_text(be_msg, workdir)
+                stop = entry
+
             hit_reason = None
-            if latest_price <= float(pos["stop"]):
-                hit_reason = "STOP-LOSS"
-            elif latest_price >= float(pos["target"]):
+            if latest_price <= stop:
+                hit_reason = "BREAKEVEN-STOP" if pos.get("breakeven_set") else "STOP-LOSS"
+            elif latest_price >= target:
                 hit_reason = "TAKE-PROFIT"
+
             if hit_reason:
                 order = close_crypto_position(sym, workdir)
                 del positions[sym]
                 pos_path.write_text(json.dumps(positions, indent=2))
                 msg = (
                     f"CRYPTO PAPER EXIT ({hit_reason}): SOLD {pos['qty']} {sym} @ ~${latest_price:.2f}\n"
-                    f"Entry was ${pos['entry']:.2f} | Order ID: {order.get('id')}"
+                    f"Entry was ${entry:.2f} | Order ID: {order.get('id')}"
                 )
                 print(msg)
                 if args.telegram or args.telegram_always:
                     send_telegram_text(msg, workdir)
                 continue
 
-        ev = evaluate_pair(sym, bars, replays=args.replays, seed=args.seed)
+        ev = evaluate_pair(sym, bars, replays=args.replays, seed=args.seed, min_avg_r=args.min_avg_r)
         results.append(ev)
 
     results.sort(key=lambda x: x.get("score", -999), reverse=True)
+    max_open = int(cfg.get("max_trades_per_day", 3))
     report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "day_pnl_usd": round(day_pnl, 2),
+        "daily_loss_blocked": daily_loss_blocked,
         "open_positions": positions,
         "candidates": results,
     }
 
-    # 2. Enter top triggered candidate if not already holding it
-    if results:
+    # 2. Enter top triggered candidate if under limits and not circuit-broken
+    if results and not daily_loss_blocked and len(positions) < max_open:
         top = results[0]
         sym = top["symbol"]
         if args.auto_paper and top["status"] == "triggered" and sym not in positions:
@@ -276,27 +395,21 @@ def main(argv: list[str] | None = None) -> int:
                     "entry": top["entry"],
                     "stop": top["stop"],
                     "target": top["target"],
+                    "risk": top["risk_per_unit"],
+                    "breakeven_set": False,
                     "order_id": order.get("id"),
                     "opened_at": datetime.now(timezone.utc).isoformat(),
                 }
                 pos_path.write_text(json.dumps(positions, indent=2))
                 msg = (
                     f"CRYPTO PAPER ENTRY: BUY {qty} {sym} @ ~${top['entry']:.2f}\n"
-                    f"Stop-Loss: ${top['stop']:.2f} | Take-Profit: ${top['target']:.2f} (2R)\n"
+                    f"Stop-Loss: ${top['stop']:.2f} | Take-Profit: ${top['target']:.2f} (2R, breakeven at +1R)\n"
                     f"Monte Carlo: target {top['mc']['p_target']*100:.1f}% | stop {top['mc']['p_stop']*100:.1f}% | avg R {top['mc']['avg_R']:+.3f}\n"
                     f"Order ID: {order.get('id')} | Status: {order.get('status')}"
                 )
                 print(msg)
                 if args.telegram or args.telegram_always:
                     send_telegram_text(msg, workdir)
-        elif args.telegram_always:
-            lines = [f"Crypto Bot Scan ({datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}):"]
-            for r in results:
-                lines.append(
-                    f"{r['symbol']}: {r['status'].upper()} @ ${r['price']:.2f} "
-                    f"(1h high ${r['range_high']:.2f}, stop ${r['stop']:.2f}, target ${r['target']:.2f}, avgR {r['mc']['avg_R']:+.3f})"
-                )
-            send_telegram_text("\n".join(lines), workdir)
 
     (workdir / "trader" / "crypto_report.json").write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))

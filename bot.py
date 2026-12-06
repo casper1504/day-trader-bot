@@ -817,6 +817,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--telegram", action="store_true", help="Send Telegram alert when a triggered PASS trade is found")
     p.add_argument("--telegram-always", action="store_true", help="Send Telegram alert on every ok run (even waiting)")
     p.add_argument("--auto-paper", action="store_true", help="Auto-submit triggered PASS bracket orders to Alpaca Paper Trading")
+    p.add_argument("--min-avg-r", type=float, default=0.05, help="Minimum Monte Carlo avg_R for --auto-paper (default 0.05)")
     p.add_argument("--watch", action="store_true", help="Loop continuously every --interval seconds until a PASS triggered trade is found")
     p.add_argument("--interval", type=int, default=300, help="Seconds between --watch cycles (default: 300)")
     p.add_argument("--skills-dir", default=str(default_root / "skills"), help="Path to day-trader-skill folder")
@@ -835,8 +836,10 @@ def main(argv: list[str] | None = None) -> int:
         risk_results = (report.get("risk") or {}).get("results") or []
         passed = bool(risk_results and risk_results[0].get("verdict") == "PASS")
         orders = (report.get("sizing") or {}).get("orders") or []
+        avg_r = winner.get("mc_avg_r")
+        edge_ok = avg_r is not None and float(avg_r) >= args.min_avg_r
 
-        if args.auto_paper and winner.get("entry_status") == "triggered" and passed and orders:
+        if args.auto_paper and winner.get("entry_status") == "triggered" and passed and orders and edge_ok:
             load_dotenv(workdir)
             import alpaca_paper
 
