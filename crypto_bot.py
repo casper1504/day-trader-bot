@@ -64,6 +64,23 @@ def submit_crypto_order(symbol: str, side: str, qty: float, workdir: Path) -> di
         raise RuntimeError(f"Alpaca crypto order error {exc.code}: {body}") from exc
 
 
+def close_crypto_position(symbol: str, workdir: Path) -> dict[str, Any]:
+    """Close 100% of an open crypto position (handles Alpaca fee-adjusted balances)."""
+    alpaca_paper._check_paper_config(workdir)
+    sym_path = symbol.replace("/", "")
+    req = urllib.request.Request(
+        f"{alpaca_paper.PAPER_BASE_URL}/v2/positions/{sym_path}",
+        headers=alpaca_paper._headers(),
+        method="DELETE",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Alpaca close position error {exc.code}: {body}") from exc
+
+
 def send_telegram_text(text: str, workdir: Path) -> dict[str, Any]:
     bot.load_dotenv(workdir)
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
