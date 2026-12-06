@@ -1,0 +1,22 @@
+{
+  "ETH/USD": {
+    "qty": 1.993803997,
+    "entry": 1446.896,
+    "stop": 1432.427,
+    "target": 1475.8339,
+    "risk": 14.469,
+    "breakeven_set": false,
+    "order_id": "synced_from_alpaca",
+    "opened_at": "2026-12-06T21:05:16.570157+00:00"
+  },
+  "SOL/USD": {
+    "qty": 47.427729509,
+    "entry": 61.420162172,
+    "stop": 60.806,
+    "target": 62.6486,
+    "risk": 0.6142,
+    "breakeven_set": false,
+    "order_id": "synced_from_alpaca",
+    "opened_at": "2026-12-06T21:05:16.570178+00:00"
+  }
+}
