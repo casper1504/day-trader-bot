@@ -2,10 +2,10 @@
   "ETH/USD": {
     "qty": 1.993803997,
     "entry": 1446.896,
-    "stop": 1432.427,
+    "stop": 1446.896,
     "target": 1475.8339,
     "risk": 14.469,
-    "breakeven_set": false,
+    "breakeven_set": true,
     "order_id": "synced_from_alpaca",
     "opened_at": "2026-12-06T21:05:16.570157+00:00"
   },
