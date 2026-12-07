@@ -49,17 +49,19 @@ jobs:
             python3 flatten_stocks.py || true
           fi
 
-      - name: Run End-of-Day Summary (21:00-21:14 UTC)
+      - name: Run End-of-Day Summary (once daily at/after 21:00 UTC)
         run: |
           HOUR=$(date -u +%H)
-          MIN=$(date -u +%M)
-          if [ "$HOUR" -eq 21 ] && [ "$MIN" -lt 15 ]; then
+          TODAY=$(date -u +%Y-%m-%d)
+          LAST_SENT=$(cat trader/summary_sent_date.txt 2>/dev/null || echo "")
+          if [ "$HOUR" -ge 21 ] && [ "$LAST_SENT" != "$TODAY" ]; then
             python3 daily_summary.py --telegram
+            echo "$TODAY" > trader/summary_sent_date.txt
           fi
 
       - name: Persist open crypto positions & dedup state
         run: |
           git config user.name "day-trader-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add trader/crypto_positions.json trader/telegram_sent.json trader/trade_journal.json trader/learned_rules.json 2>/dev/null || true
+          git add trader/crypto_positions.json trader/telegram_sent.json trader/trade_journal.json trader/learned_rules.json trader/summary_sent_date.txt 2>/dev/null || true
           git diff --cached --quiet || git commit -m "chore: update bot state" && git push || true
