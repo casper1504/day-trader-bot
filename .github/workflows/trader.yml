@@ -61,5 +61,5 @@ jobs:
         run: |
           git config user.name "day-trader-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add trader/crypto_positions.json trader/telegram_sent.json 2>/dev/null || true
+          git add trader/crypto_positions.json trader/telegram_sent.json trader/trade_journal.json trader/learned_rules.json 2>/dev/null || true
           git diff --cached --quiet || git commit -m "chore: update bot state" && git push || true

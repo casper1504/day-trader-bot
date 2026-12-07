@@ -25,6 +25,7 @@ from typing import Any
 
 import alpaca_paper
 import bot
+import trade_journal
 
 CRYPTO_DATA_URL = "https://data.alpaca.markets/v1beta3/crypto/us/bars"
 
@@ -221,6 +222,9 @@ def evaluate_pair(
     replays: int,
     seed: int,
     min_avg_r: float,
+    min_vol_ratio: float = 1.2,
+    min_stop_pct: float = 0.002,
+    avoid_hours_utc: list[int] | None = None,
 ) -> dict[str, Any]:
     if len(bars) < 25:
         return {"symbol": symbol, "status": "no_data"}
@@ -236,29 +240,35 @@ def evaluate_pair(
     ema20 = compute_ema(closes, period=20)
     above_ema = close > ema20
 
-    # Volume filter: breakout bar volume >= 1.2x average of 1h range bars (if volume reported)
+    # Volume filter: breakout bar volume >= min_vol_ratio * average of 1h range bars
     avg_vol = sum(float(b.get("v", 0)) for b in range_bars) / len(range_bars)
     bar_vol = float(latest.get("v", 0))
-    vol_ok = True if avg_vol <= 0 else (bar_vol >= 1.2 * avg_vol)
+    vol_ratio = (bar_vol / avg_vol) if avg_vol > 0 else 1.5
+    vol_ok = True if avg_vol <= 0 else (vol_ratio >= min_vol_ratio)
 
     raw_breakout = close > r_high
     entry = close if raw_breakout else round(r_high * 1.0005, 4)
     stop = round((r_high + r_low) / 2.0, 4)
-    if (entry - stop) / entry < 0.002:
-        stop = round(entry * 0.995, 4)
+    if (entry - stop) / entry < min_stop_pct:
+        stop = round(entry * (1.0 - max(min_stop_pct, 0.005)), 4)
     risk = entry - stop
     target = round(entry + 2.0 * risk, 4)
 
     mc = monte_carlo_crypto(bars[:-1], entry, stop, target, replays=replays, seed=seed)
     edge_ok = mc["avg_R"] >= min_avg_r
 
+    now_hour = datetime.now(timezone.utc).hour
+    hour_ok = now_hour not in (avoid_hours_utc or [])
+
     filter_reasons: list[str] = []
     if not above_ema:
         filter_reasons.append(f"below_ema20({ema20:.2f})")
     if not vol_ok:
-        filter_reasons.append("low_volume")
+        filter_reasons.append(f"low_volume({vol_ratio:.2f}x<{min_vol_ratio:.2f}x)")
     if not edge_ok:
         filter_reasons.append(f"avg_R({mc['avg_R']:+.3f})<{min_avg_r:+.2f}")
+    if not hour_ok:
+        filter_reasons.append(f"avoid_hour({now_hour:02d}:00_UTC)")
 
     triggered = raw_breakout and not filter_reasons
     score = (25.0 if triggered else 0.0) + mc["avg_R"] * 100.0
@@ -268,6 +278,7 @@ def evaluate_pair(
         "filter_reasons": filter_reasons,
         "price": close,
         "ema20": round(ema20, 4),
+        "vol_ratio": round(vol_ratio, 2),
         "range_high": r_high,
         "range_low": r_low,
         "entry": entry,
@@ -302,6 +313,11 @@ def main(argv: list[str] | None = None) -> int:
     symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
     positions = reconcile_positions(positions, symbols)
     pos_path.write_text(json.dumps(positions, indent=2))
+    learned = trade_journal.load_learned_rules(workdir)
+    eff_min_avg_r = max(args.min_avg_r, float(learned.get("min_avg_r", 0.05)))
+    eff_min_vol = float(learned.get("min_vol_ratio", 1.2))
+    eff_min_stop = float(learned.get("min_stop_pct", 0.002))
+    avoid_hours = list(learned.get("avoid_hours_utc", []))
 
     # Daily loss circuit breaker
     daily_loss_blocked = False
@@ -355,16 +371,33 @@ def main(argv: list[str] | None = None) -> int:
                 order = close_crypto_position(sym, workdir)
                 del positions[sym]
                 pos_path.write_text(json.dumps(positions, indent=2))
+                closed_trade, updated_rules = trade_journal.record_exit_and_learn(
+                    workdir, sym, latest_price, hit_reason
+                )
                 msg = (
                     f"CRYPTO PAPER EXIT ({hit_reason}): SOLD {pos['qty']} {sym} @ ~${latest_price:.2f}\n"
                     f"Entry was ${entry:.2f} | Order ID: {order.get('id')}"
                 )
+                if closed_trade and closed_trade.get("outcome") == "loss":
+                    reasons_str = ", ".join(closed_trade.get("loss_reasons", []))
+                    msg += f"\nPost-Mortem: {reasons_str}"
+                    if updated_rules.get("notes"):
+                        msg += f"\nAdapted Rules: {'; '.join(updated_rules['notes'])}"
                 print(msg)
                 if args.telegram or args.telegram_always:
                     send_telegram_text(msg, workdir)
                 continue
 
-        ev = evaluate_pair(sym, bars, replays=args.replays, seed=args.seed, min_avg_r=args.min_avg_r)
+        ev = evaluate_pair(
+            sym,
+            bars,
+            replays=args.replays,
+            seed=args.seed,
+            min_avg_r=eff_min_avg_r,
+            min_vol_ratio=eff_min_vol,
+            min_stop_pct=eff_min_stop,
+            avoid_hours_utc=avoid_hours,
+        )
         results.append(ev)
 
     results.sort(key=lambda x: x.get("score", -999), reverse=True)
@@ -373,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "day_pnl_usd": round(day_pnl, 2),
         "daily_loss_blocked": daily_loss_blocked,
+        "learned_rules": learned,
         "open_positions": positions,
         "candidates": results,
     }
@@ -390,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
             qty = round(min(qty_by_risk, qty_by_cap), 6)
             if qty > 0:
                 order = submit_crypto_order(sym, "buy", qty, workdir)
+                now_iso = datetime.now(timezone.utc).isoformat()
                 positions[sym] = {
                     "qty": qty,
                     "entry": top["entry"],
@@ -398,9 +433,27 @@ def main(argv: list[str] | None = None) -> int:
                     "risk": top["risk_per_unit"],
                     "breakeven_set": False,
                     "order_id": order.get("id"),
-                    "opened_at": datetime.now(timezone.utc).isoformat(),
+                    "opened_at": now_iso,
                 }
                 pos_path.write_text(json.dumps(positions, indent=2))
+                trade_journal.record_entry(
+                    workdir,
+                    {
+                        "symbol": sym,
+                        "qty": qty,
+                        "entry": top["entry"],
+                        "stop": top["stop"],
+                        "target": top["target"],
+                        "risk": top["risk_per_unit"],
+                        "mc_avg_r": top["mc"]["avg_R"],
+                        "mc_p_target": top["mc"]["p_target"],
+                        "ema20": top.get("ema20"),
+                        "vol_ratio": top.get("vol_ratio"),
+                        "hour_utc": datetime.now(timezone.utc).hour,
+                        "opened_at": now_iso,
+                        "outcome": None,
+                    },
+                )
                 msg = (
                     f"CRYPTO PAPER ENTRY: BUY {qty} {sym} @ ~${top['entry']:.2f}\n"
                     f"Stop-Loss: ${top['stop']:.2f} | Take-Profit: ${top['target']:.2f} (2R, breakeven at +1R)\n"
