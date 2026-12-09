@@ -19,7 +19,7 @@ import random
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +40,8 @@ def alpaca_get(path: str) -> Any:
 
 
 def fetch_crypto_bars(symbol: str, limit: int = 200) -> list[dict[str, Any]]:
-    params = urllib.parse.urlencode({"symbols": symbol, "timeframe": "5Min", "limit": limit, "sort": "desc"})
+    start_iso = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    params = urllib.parse.urlencode({"symbols": symbol, "timeframe": "5Min", "limit": limit, "sort": "desc", "start": start_iso})
     req = urllib.request.Request(f"{CRYPTO_DATA_URL}?{params}", headers=alpaca_paper._headers())
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read().decode("utf-8"))
