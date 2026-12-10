@@ -854,10 +854,17 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[AUTO-PAPER ERROR] {exc}", file=sys.stderr)
 
         if args.telegram or args.telegram_always:
-            tg_res = send_telegram_alert(report, workdir=workdir, always=args.telegram_always)
-            report["telegram"] = tg_res
-            if not args.json:
-                print(f"[TELEGRAM] {tg_res}", file=sys.stderr)
+            should_notify = args.telegram_always or (not args.auto_paper) or bool(report.get("auto_paper_order"))
+            if should_notify:
+                tg_res = send_telegram_alert(report, workdir=workdir, always=args.telegram_always)
+                report["telegram"] = tg_res
+                if not args.json:
+                    print(f"[TELEGRAM] {tg_res}", file=sys.stderr)
+            elif not args.json:
+                print(
+                    f"[TELEGRAM] skipped (auto-paper did not place order; avg_R={avg_r}, min={args.min_avg_r})",
+                    file=sys.stderr,
+                )
 
         if args.json:
             print(json.dumps(report, indent=2))
