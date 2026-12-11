@@ -241,11 +241,11 @@ def evaluate_pair(
     ema20 = compute_ema(closes, period=20)
     above_ema = close > ema20
 
-    # Volume filter: breakout bar volume >= min_vol_ratio * average of 1h range bars
+    # Volume filter: skip when Alpaca reports 0 volume on the 5-min bar
     avg_vol = sum(float(b.get("v", 0)) for b in range_bars) / len(range_bars)
     bar_vol = float(latest.get("v", 0))
-    vol_ratio = (bar_vol / avg_vol) if avg_vol > 0 else 1.5
-    vol_ok = True if avg_vol <= 0 else (vol_ratio >= min_vol_ratio)
+    vol_ratio = (bar_vol / avg_vol) if (avg_vol > 0 and bar_vol > 0) else 1.5
+    vol_ok = True if (avg_vol <= 0 or bar_vol <= 0) else (vol_ratio >= min_vol_ratio)
 
     raw_breakout = close > r_high
     entry = close if raw_breakout else round(r_high * 1.0005, 4)
